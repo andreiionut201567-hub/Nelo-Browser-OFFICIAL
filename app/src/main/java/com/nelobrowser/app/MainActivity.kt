@@ -94,6 +94,126 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+@Composable
+private fun WebPane(
+    targetUrl: String,
+    isIncognito: Boolean,
+    cleanLinks: Boolean,
+    adBlocker: Boolean,
+    malwareShield: Boolean,
+    dynamicAccent: Boolean,
+    primary: Boolean,
+    refreshKey: Int,
+    onUrlChange: (String) -> Unit,
+    onBlockedIncrement: () -> Unit,
+    onDynamicAccent: (Long) -> Unit,
+    onProgress: (Int) -> Unit,
+    onTitle: (String) -> Unit,
+    onDownload: (NeloDownload) -> Unit,
+    onMalware: (String) -> Unit,
+    onAdult: (String) -> Unit,
+    onWebViewReady: (WebView) -> Unit,
+    modifier: Modifier
+) {
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { c ->
+            WebView(c).apply {
+                this.settings.javaScriptEnabled = true
+                this.settings.domStorageEnabled = !isIncognito
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean {
+                        val u = r?.url?.toString() ?: return false
+                        if (NeloShield.isAdult(u)) {
+                            onAdult(u)
+                            return true
+                        }
+                        if (malwareShield && NeloShield.isRisky(u)) {
+                            onMalware(u)
+                            return true
+                        }
+                        val cl = if (cleanLinks) NeloShield.cleanUrl(u) else u
+                        if (cl != u) {
+                            v?.loadUrl(cl)
+                            return true
+                        }
+                        return false
+                    }
+
+                    override fun shouldInterceptRequest(v: WebView?, r: WebResourceRequest?): WebResourceResponse? {
+                        val u = r?.url?.toString() ?: return null
+                        if (adBlocker && NeloShield.isBlockedHost(u)) {
+                            onBlockedIncrement()
+                            return WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
+                        }
+                        return super.shouldInterceptRequest(v, r)
+                    }
+
+                    override fun onPageFinished(v: WebView?, fUrl: String?) {
+                        super.onPageFinished(v, fUrl)
+                        fUrl?.let(onUrlChange)
+                        if (primary && dynamicAccent && v != null && v.width > 0) {
+                            try {
+                                val bmp = Bitmap.createBitmap(100, 30, Bitmap.Config.ARGB_8888)
+                                v.draw(Canvas(bmp))
+                                Palette.from(bmp).generate { p ->
+                                    p?.getDominantColor(0xFF0066FF.toInt())?.let { col ->
+                                        onDynamicAccent(col.toLong() and 0xFFFFFFFFL)
+                                    }
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(v: WebView?, p: Int) {
+                        if (primary) onProgress(p)
+                    }
+
+                    override fun onReceivedTitle(v: WebView?, t: String?) {
+                        if (primary && !t.isNullOrBlank()) onTitle(t)
+                    }
+                }
+                setDownloadListener { dlU, _, cd, mt, _ ->
+                    val fn = URLUtil.guessFileName(dlU, cd, mt)
+                    onDownload(NeloDownload(fn, dlU))
+                    try {
+                        val req = DownloadManager.Request(Uri.parse(dlU))
+                            .setTitle(fn)
+                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fn)
+                        (c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                    } catch (_: Exception) {
+                    }
+                }
+                if (primary) onWebViewReady(this)
+                if (targetUrl.isNotBlank()) loadUrl(targetUrl)
+            }
+        },
+        update = { wv ->
+            if (wv.tag != refreshKey) {
+                wv.tag = refreshKey
+                wv.reload()
+            } else if (wv.url != targetUrl && targetUrl.isNotBlank()) {
+                wv.loadUrl(targetUrl)
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun SettingSwitchRow(lbl: String, v: Boolean, txtMain: Color, onCh: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(lbl, color = txtMain)
+        Switch(checked = v, onCheckedChange = onCh)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -381,76 +501,49 @@ fun NeloApp(activity: MainActivity, extUrl: String?) {
                     }
                 }
                 else -> {
-                    @Composable
-                    fun Pane(targetUrl: String, onUrlChange: (String) -> Unit, primary: Boolean, mod: Modifier) {
-                        androidx.compose.ui.viewinterop.AndroidView(
-                            factory = { c ->
-                                WebView(c).apply {
-                                    this.settings.javaScriptEnabled = true
-                                    this.settings.domStorageEnabled = !tab.isIncognito
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean {
-                                            val u = r?.url?.toString() ?: return false
-                                            if (NeloShield.isAdult(u)) { adultUrl = u; return true }
-                                            if (settings.malwareShield && NeloShield.isRisky(u)) { malwareUrl = u; return true }
-                                            val cl = if (settings.cleanLinks) NeloShield.cleanUrl(u) else u
-                                            if (cl != u) { v?.loadUrl(cl); return true }
-                                            return false
-                                        }
-                                        override fun shouldInterceptRequest(v: WebView?, r: WebResourceRequest?): WebResourceResponse? {
-                                            val u = r?.url?.toString() ?: return null
-                                            if (settings.adBlocker && NeloShield.isBlockedHost(u)) {
-                                                blockedCount++
-                                                return WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
-                                            }
-                                            return super.shouldInterceptRequest(v, r)
-                                        }
-                                        override fun onPageFinished(v: WebView?, fUrl: String?) {
-                                            super.onPageFinished(v, fUrl)
-                                            fUrl?.let(onUrlChange)
-                                            if (primary && settings.dynamicAccent && v != null && v.width > 0) {
-                                                try {
-                                                    val bmp = Bitmap.createBitmap(100, 30, Bitmap.Config.ARGB_8888)
-                                                    v.draw(Canvas(bmp))
-                                                    Palette.from(bmp).generate { p ->
-                                                        p?.getDominantColor(0xFF0066FF.toInt())?.let { dynAccent = it.toLong() and 0xFFFFFFFFL }
-                                                    }
-                                                } catch (_: Exception) {}
-                                            }
-                                        }
-                                    }
-                                    webChromeClient = object : WebChromeClient() {
-                                        override fun onProgressChanged(v: WebView?, p: Int) { if (primary) progress = p }
-                                        override fun onReceivedTitle(v: WebView?, t: String?) {
-                                            if (primary && !t.isNullOrBlank()) tabs[tabIdx] = tab.copy(title = t)
-                                        }
-                                    }
-                                    setDownloadListener { dlU, _, cd, mt, _ ->
-                                        val fn = URLUtil.guessFileName(dlU, cd, mt)
-                                        downloads.add(0, NeloDownload(fn, dlU))
-                                        try {
-                                            val req = DownloadManager.Request(Uri.parse(dlU)).setTitle(fn)
-                                                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fn)
-                                            (c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
-                                        } catch (_: Exception) {}
-                                    }
-                                    if (primary) webViewRef = this
-                                    loadUrl(targetUrl)
-                                }
-                            },
-                            update = { wv ->
-                                if (wv.tag != refreshKey) { wv.tag = refreshKey; wv.reload() }
-                                else if (wv.url != targetUrl && targetUrl.isNotBlank()) wv.loadUrl(targetUrl)
-                            },
-                            modifier = mod
-                        )
-                    }
                     Column(Modifier.fillMaxSize()) {
-                        Pane(tab.url, { urlBar = it; tabs[tabIdx] = tab.copy(url = it) }, true, Modifier.weight(1f))
+                        WebPane(
+                            targetUrl = tab.url,
+                            isIncognito = tab.isIncognito,
+                            cleanLinks = settings.cleanLinks,
+                            adBlocker = settings.adBlocker,
+                            malwareShield = settings.malwareShield,
+                            dynamicAccent = settings.dynamicAccent,
+                            primary = true,
+                            refreshKey = refreshKey,
+                            onUrlChange = { u -> urlBar = u; tabs[tabIdx] = tab.copy(url = u) },
+                            onBlockedIncrement = { blockedCount++ },
+                            onDynamicAccent = { col -> dynAccent = col },
+                            onProgress = { p -> progress = p },
+                            onTitle = { t -> tabs[tabIdx] = tab.copy(title = t) },
+                            onDownload = { dl -> downloads.add(0, dl) },
+                            onMalware = { u -> malwareUrl = u },
+                            onAdult = { u -> adultUrl = u },
+                            onWebViewReady = { wv -> webViewRef = wv },
+                            modifier = Modifier.weight(1f)
+                        )
                         if (splitView) {
                             HorizontalDivider(thickness = 3.dp, color = accent)
-                            Pane(splitUrl, { splitUrl = it }, false, Modifier.weight(1f))
+                            WebPane(
+                                targetUrl = splitUrl,
+                                isIncognito = tab.isIncognito,
+                                cleanLinks = settings.cleanLinks,
+                                adBlocker = settings.adBlocker,
+                                malwareShield = settings.malwareShield,
+                                dynamicAccent = false,
+                                primary = false,
+                                refreshKey = refreshKey,
+                                onUrlChange = { u -> splitUrl = u },
+                                onBlockedIncrement = { blockedCount++ },
+                                onDynamicAccent = {},
+                                onProgress = {},
+                                onTitle = {},
+                                onDownload = { dl -> downloads.add(0, dl) },
+                                onMalware = { u -> malwareUrl = u },
+                                onAdult = { u -> adultUrl = u },
+                                onWebViewReady = {},
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -475,11 +568,32 @@ fun NeloApp(activity: MainActivity, extUrl: String?) {
             onDismissRequest = { adultUrl = null },
             shape = RoundedCornerShape(28.dp),
             containerColor = bgCard,
-            title = { Column(horizontalAlignment = Alignment.CenterHorizontally) { NeloAnim(R.raw.anim_warning_triangle, settings.darkMode, 100.dp); Text(if (settings.childMode) "Blocked by Child Mode" else "18+ Warning", color = txtMain) } },
-            text = { Text(if (settings.childMode) "Child Mode blocked this sensitive site." else "Confirm you are 18+ to view potentially disturbing/unpleasant content.", color = txtSub) },
+            title = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    NeloAnim(R.raw.anim_warning_triangle, settings.darkMode, 100.dp)
+                    Text(if (settings.childMode) "Blocked by Child Mode" else "18+ Warning", color = txtMain)
+                }
+            },
+            text = {
+                Text(
+                    if (settings.childMode) "Child Mode blocked this sensitive site."
+                    else "Confirm you are 18+ to view potentially disturbing/unpleasant content.",
+                    color = txtSub
+                )
+            },
             confirmButton = {
                 if (!settings.childMode) {
-                    Button(onClick = { val u = adultUrl!!; adultUrl = null; urlBar = u; tabs[tabIdx] = tab.copy(url = u) }, shape = RoundedCornerShape(50)) { Text("I am 18+") }
+                    Button(
+                        onClick = {
+                            val u = adultUrl!!
+                            adultUrl = null
+                            urlBar = u
+                            tabs[tabIdx] = tab.copy(url = u)
+                        },
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text("I am 18+")
+                    }
                 }
             },
             dismissButton = { TextButton(onClick = { adultUrl = null }) { Text("Cancel") } }
@@ -504,7 +618,20 @@ fun NeloApp(activity: MainActivity, extUrl: String?) {
             containerColor = bgCard,
             title = { Text("Enter PIN (1234)", color = txtMain) },
             text = { OutlinedTextField(value = pinInput, onValueChange = { pinInput = it }, singleLine = true) },
-            confirmButton = { Button(onClick = { if (pinInput == settings.pin) { tabs[tabIdx] = tab.copy(isLocked = false); showPin = false; pinInput = "" } }, shape = RoundedCornerShape(50)) { Text("Unlock") } }
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pinInput == settings.pin) {
+                            tabs[tabIdx] = tab.copy(isLocked = false)
+                            showPin = false
+                            pinInput = ""
+                        }
+                    },
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text("Unlock")
+                }
+            }
         )
     }
 
@@ -575,32 +702,33 @@ fun NeloApp(activity: MainActivity, extUrl: String?) {
                     FilledTonalButton(onClick = { if (tab.url.isNotBlank()) go("https://translate.google.com/translate?sl=auto&tl=${settings.language.code}&u=${Uri.encode(tab.url)}"); showSettings = false }, shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) { Text("Translate") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = {
-                        webViewRef?.let { wv ->
-                            try {
-                                val b = Bitmap.createBitmap(wv.width.coerceAtLeast(1), wv.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                                wv.draw(Canvas(b))
-                                MediaStore.Images.Media.insertImage(ctx.contentResolver, b, "Nelo_${System.currentTimeMillis()}", "Nelo")
-                                Toast.makeText(ctx, "Screenshot saved", Toast.LENGTH_SHORT).show()
-                            } catch (_: Exception) {}
-                        }
-                        showSettings = false
-                    }, shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) { Text("Screenshot") }
+                    FilledTonalButton(
+                        onClick = {
+                            webViewRef?.let { wv ->
+                                try {
+                                    val b = Bitmap.createBitmap(wv.width.coerceAtLeast(1), wv.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                                    wv.draw(Canvas(b))
+                                    MediaStore.Images.Media.insertImage(ctx.contentResolver, b, "Nelo_${System.currentTimeMillis()}", "Nelo")
+                                    Toast.makeText(ctx, "Screenshot saved", Toast.LENGTH_SHORT).show()
+                                } catch (_: Exception) {
+                                }
+                            }
+                            showSettings = false
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Screenshot")
+                    }
                     FilledTonalButton(onClick = { showSettings = false; showDownloads = true }, shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) { Text("Downloads") }
                 }
-                @Composable fun Sw(lbl: String, v: Boolean, onCh: (Boolean) -> Unit) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(lbl, color = txtMain)
-                        Switch(checked = v, onCheckedChange = onCh)
-                    }
-                }
-                Sw("Dark Mode", settings.darkMode) { saveCfg(settings.copy(darkMode = it)) }
-                Sw("Bottom Address Bar", settings.bottomBar) { saveCfg(settings.copy(bottomBar = it)) }
-                Sw("Dynamic Accent", settings.dynamicAccent) { saveCfg(settings.copy(dynamicAccent = it)) }
-                Sw("Ad Blocker", settings.adBlocker) { saveCfg(settings.copy(adBlocker = it)) }
-                Sw("Malware Shield", settings.malwareShield) { saveCfg(settings.copy(malwareShield = it)) }
-                Sw("Child Mode (Block 18+)", settings.childMode) { saveCfg(settings.copy(childMode = it)) }
-                Sw("Clean Links", settings.cleanLinks) { saveCfg(settings.copy(cleanLinks = it)) }
+                SettingSwitchRow("Dark Mode", settings.darkMode, txtMain) { saveCfg(settings.copy(darkMode = it)) }
+                SettingSwitchRow("Bottom Address Bar", settings.bottomBar, txtMain) { saveCfg(settings.copy(bottomBar = it)) }
+                SettingSwitchRow("Dynamic Accent", settings.dynamicAccent, txtMain) { saveCfg(settings.copy(dynamicAccent = it)) }
+                SettingSwitchRow("Ad Blocker", settings.adBlocker, txtMain) { saveCfg(settings.copy(adBlocker = it)) }
+                SettingSwitchRow("Malware Shield", settings.malwareShield, txtMain) { saveCfg(settings.copy(malwareShield = it)) }
+                SettingSwitchRow("Child Mode (Block 18+)", settings.childMode, txtMain) { saveCfg(settings.copy(childMode = it)) }
+                SettingSwitchRow("Clean Links", settings.cleanLinks, txtMain) { saveCfg(settings.copy(cleanLinks = it)) }
                 Text("Language", fontWeight = FontWeight.SemiBold, color = txtMain)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(AppLanguage.entries) { l -> FilterChip(selected = settings.language == l, onClick = { saveCfg(settings.copy(language = l)) }, label = { Text(l.label) }) }
